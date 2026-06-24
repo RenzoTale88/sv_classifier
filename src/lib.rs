@@ -1,2 +1,2 @@
-pub mod methods;
+pub mod io;
 pub mod xcf;
