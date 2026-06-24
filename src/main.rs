@@ -1,0 +1,92 @@
+use clap::{builder::PossibleValue, value_parser, Arg, ArgAction, Command};
+use env_logger::{self, Env};
+use SVcf_typer::io::process_xcf;
+
+
+fn main() {
+    let version = env!("CARGO_PKG_VERSION");
+    let matches = Command::new("xpclr")
+        .version(version)
+        .author("Andrea Talenti <andrea.talenti@ed.ac.uk>")
+        .about("Classify the explicit SVs in a VCF file.\nVariant length should be annotated with vcflib's vcflength before running the tool.\n")
+        .arg(
+            Arg::new("INPUT")
+                .short('I')
+                .long("input")
+                .required(true)
+                .help("input file(s)"),
+        )
+        .arg(
+            Arg::new("FASTA")
+                .short('F')
+                .long("fasta")
+                .required(true)
+                .help("Reference FASTA file."),
+        )
+        .arg(
+            Arg::new("LENGTH")
+                .long("length")
+                .required(false)
+                .default_value("50")
+                .value_parser(value_parser!(u64))
+                .help("Minimum size of a variant to be considered an SV."),
+        )
+        .arg(
+            Arg::new("OUT")
+                .short('O')
+                .long("out")
+                .required(true)
+                .help("Output file name."),
+        )
+        .arg(
+            Arg::new("LOG")
+                .short('l')
+                .long("log")
+                .required(false)
+                .default_value("info")
+                .value_parser([PossibleValue::new("info"), PossibleValue::new("debug")])
+                .help("Logging level."),
+        )
+        .get_matches();
+
+    // Get the input file
+    let input_path = matches
+        .get_one::<String>("INPUT")
+        .expect("Input file is required")
+        .to_owned();
+
+    // Get the reference FASTA file
+    let fasta_path = matches
+        .get_one::<String>("FASTA")
+        .expect("Input reference fasta is required")
+        .to_owned();
+
+    // Get the minimum length
+    let min_length = *matches
+        .get_one::<u64>("LENGTH")
+        .expect("Invalid minimum length");
+
+    // Get the output path
+    let out_path = matches
+        .get_one::<String>("OUT")
+        .expect("Output file is required")
+        .to_owned();
+
+    // set up logging
+    let log_level = matches
+        .get_one::<String>("LOG")
+        .expect("Log level not valid")
+        .to_owned();
+    env_logger::Builder::from_env(Env::default().default_filter_or(log_level)).init();
+
+    // Initial logging
+    log::info!("SVcf_typer v{version}");
+
+    process_xcf(
+        input_path,
+        fasta_path,
+        min_length,
+    ).expect("Failed loading VCF data");
+
+    log::info!("SVcf_typer completed.")
+}
