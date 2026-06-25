@@ -52,6 +52,7 @@ pub fn indexed_xcf(
     sv_length: u64,
     out_fn: String,
     outformat: String,
+    n_threads: usize
 ) -> Result<()> {
     log::info!("Indexed reader.");
     // Define output
@@ -72,9 +73,9 @@ pub fn indexed_xcf(
     // Prepare the indexed reader
     let mut xcf_reader =
         IndexedReader::from_path(xcf_fn).expect("Cannot load indexed BCF/VCF file");
-    // reader
-    //     .set_threads(n_threads)
-    //     .expect("Failed to set threads");
+    xcf_reader
+        .set_threads(n_threads)
+        .expect("Failed to set reader threads");
 
     // Load the FASTA file
     let fasta_reader = faidx::Reader::from_path(fasta_fn).expect("Cannot load FASTA file");
@@ -89,6 +90,9 @@ pub fn indexed_xcf(
     // Drop writer here to flush/close, or use it to write records
     let mut writer = Writer::from_path(&out_fn, &new_header, uncompressed, format)
         .expect("Cannot create VCF writer");
+    writer
+        .set_threads(n_threads)
+        .expect("Failed to set writer threads");
     log::info!("Samples in VCF: {}", xcf_reader.header().sample_count());
 
     // Load the records, defining the counters of how many sites we skip
@@ -104,7 +108,7 @@ pub fn indexed_xcf(
         let mut record = r.expect("Invalid record");
 
         let lengths = match record.info(b"length").integer().ok() {
-            Some(Some(v)) => v.to_vec().to_owned(),
+            Some(Some(v)) => v.to_vec(),
             _ => Vec::new(),
         };
         if lengths.iter().any(|v| v.abs() >= sv_length as i32) {
@@ -119,23 +123,20 @@ pub fn indexed_xcf(
             let pos = record.pos();
             let mut types: Vec<&[u8]> = Vec::with_capacity(lengths.len());
             let alleles = record.alleles();
-            let ref_allele = alleles[0].to_owned();
-            let alt_alleles = alleles[1..].to_vec();
-            for (allele, length) in alt_alleles.iter().zip(lengths.iter()) {
+            let ref_allele = alleles[0];
+            for (allele, length) in alleles.iter().skip(1).zip(lengths.iter()) {
                 let svtype = if length.abs() > sv_length as i32 {
                     // Can either be an insertion or a duplication.
-                    if (*length > 0) & (ref_allele.len() == 1) {
+                    if (*length > 0) && (ref_allele.len() == 1) {
                         let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
                         let end = pos as usize;
                         let ref_seq = fasta_reader
                             .fetch_seq(&chrom, begin, end)
                             .expect("Cannot fetch reference sequence");
-                        let alt_seq = allele.to_owned();
+                        let alt_seq = *allele;
                         let distance = levenshtein(
-                            &String::from_utf8(ref_seq.clone().to_ascii_uppercase())
-                                .expect("Failed ref string"),
-                            &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                .expect("Failed alt string"),
+                            &String::from_utf8_lossy(&ref_seq).to_ascii_uppercase(),
+                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
                         );
                         let lev_score =
                             1.0_f32 - (distance as f32 / ref_seq.len().max(alt_seq.len()) as f32);
@@ -152,9 +153,8 @@ pub fn indexed_xcf(
                                 })
                                 .collect::<Vec<u8>>();
                             let distance_inv = levenshtein(
-                                &String::from_utf8(inv_ref.clone()).expect("Failed inv ref string"),
-                                &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                    .expect("Failed alt string"),
+                                &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
+                                &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
                             );
                             let lev_score_inv = 1.0_f32
                                 - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
@@ -169,10 +169,10 @@ pub fn indexed_xcf(
                             dup += 1;
                             b"DUP"
                         }
-                    } else if (*length < 0) & (allele.len() == 1) {
+                    } else if (*length < 0) && (allele.len() == 1) {
                         del += 1;
                         b"DEL"
-                    } else if (*length == 0) & (ref_allele.len() > 1) {
+                    } else if (*length == 0) && (ref_allele.len() > 1) {
                         let inv_ref = ref_allele
                             .iter()
                             .rev()
@@ -184,36 +184,33 @@ pub fn indexed_xcf(
                                 _ => b'N',
                             })
                             .collect::<Vec<u8>>();
-                        let alt_seq = allele.to_owned();
+                        let alt_seq = *allele;
                         let distance = levenshtein(
-                            &String::from_utf8(inv_ref.clone().to_ascii_uppercase())
-                                .expect("Failed ref string"),
-                            &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                .expect("Failed alt string"),
+                            &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
+                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
                         );
                         let lev_score = 1.0_f32 - (distance as f32 / alt_seq.len() as f32);
                         if lev_score > 0.95 {
                             log::debug!(
                                 "Reference sequence ({}bp): {:?}",
                                 inv_ref.len(),
-                                String::from_utf8(ref_allele.clone()).expect("Failed ref string")
+                                String::from_utf8_lossy(ref_allele)
                             );
                             log::debug!(
                                 "Inverted reference sequence ({}bp): {:?}",
                                 inv_ref.len(),
-                                String::from_utf8(inv_ref.clone()).expect("Failed ref string")
+                                String::from_utf8_lossy(&inv_ref)
                             );
                             log::debug!(
                                 "Alternative sequence ({}bp): {:?}",
                                 alt_seq.len(),
-                                String::from_utf8(alt_seq.to_vec().clone())
-                                    .expect("Failed alt string")
+                                String::from_utf8_lossy(alt_seq)
                             );
                             log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
                             log::debug!(
                                 "Inverted reference sequence ({}bp): {:?}",
                                 inv_ref.len(),
-                                String::from_utf8(inv_ref.clone()).expect("Failed inv ref string")
+                                String::from_utf8_lossy(&inv_ref)
                             );
                             inv += 1;
                             b"INV"
@@ -264,6 +261,7 @@ pub fn readthrough_xcf(
     sv_length: u64,
     out_fn: String,
     outformat: String,
+    n_threads: usize
 ) -> Result<()> {
     log::info!("Streamed reader.");
     // Define output
@@ -285,8 +283,9 @@ pub fn readthrough_xcf(
     // Prepare the indexed reader
     let mut xcf_reader =
         Reader::from_path(xcf_fn).expect("Cannot load unindexed/streamed BCF/VCF file");
-    //     .set_threads(n_threads)
-    //     .expect("Failed to set threads");
+    xcf_reader
+        .set_threads(n_threads)
+        .expect("Failed to set reader threads");
 
     // Load the FASTA file
     let fasta_reader = faidx::Reader::from_path(fasta_fn).expect("Cannot load FASTA file");
@@ -301,6 +300,9 @@ pub fn readthrough_xcf(
     // Drop writer here to flush/close, or use it to write records
     let mut writer = Writer::from_path(&out_fn, &new_header, uncompressed, format)
         .expect("Cannot create VCF writer");
+    writer
+        .set_threads(n_threads)
+        .expect("Failed to set writer threads");
     log::info!("Samples in VCF: {}", xcf_reader.header().sample_count());
 
     // Load the records, defining the counters of how many sites we skip
@@ -316,7 +318,7 @@ pub fn readthrough_xcf(
         let mut record = r.expect("Invalid record");
 
         let lengths = match record.info(b"length").integer().ok() {
-            Some(Some(v)) => v.to_vec().to_owned(),
+            Some(Some(v)) => v.to_vec(),
             _ => Vec::new(),
         };
         if lengths.iter().any(|v| v.abs() >= sv_length as i32) {
@@ -331,23 +333,20 @@ pub fn readthrough_xcf(
             let pos = record.pos();
             let mut types: Vec<&[u8]> = Vec::with_capacity(lengths.len());
             let alleles = record.alleles();
-            let ref_allele = alleles[0].to_owned();
-            let alt_alleles = alleles[1..].to_vec();
-            for (allele, length) in alt_alleles.iter().zip(lengths.iter()) {
+            let ref_allele = alleles[0];
+            for (allele, length) in alleles.iter().skip(1).zip(lengths.iter()) {
                 let svtype = if length.abs() > sv_length as i32 {
                     // Can either be an insertion or a duplication.
-                    if (*length > 0) & (ref_allele.len() == 1) {
+                    if (*length > 0) && (ref_allele.len() == 1) {
                         let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
                         let end = pos as usize;
                         let ref_seq = fasta_reader
                             .fetch_seq(&chrom, begin, end)
                             .expect("Cannot fetch reference sequence");
-                        let alt_seq = allele.to_owned();
+                        let alt_seq = *allele;
                         let distance = levenshtein(
-                            &String::from_utf8(ref_seq.clone().to_ascii_uppercase())
-                                .expect("Failed ref string"),
-                            &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                .expect("Failed alt string"),
+                            &String::from_utf8_lossy(&ref_seq).to_ascii_uppercase(),
+                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
                         );
                         let lev_score =
                             1.0_f32 - (distance as f32 / ref_seq.len().max(alt_seq.len()) as f32);
@@ -364,9 +363,8 @@ pub fn readthrough_xcf(
                                 })
                                 .collect::<Vec<u8>>();
                             let distance_inv = levenshtein(
-                                &String::from_utf8(inv_ref.clone()).expect("Failed inv ref string"),
-                                &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                    .expect("Failed alt string"),
+                                &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
+                                &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
                             );
                             let lev_score_inv = 1.0_f32
                                 - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
@@ -381,10 +379,10 @@ pub fn readthrough_xcf(
                             dup += 1;
                             b"DUP"
                         }
-                    } else if (*length < 0) & (allele.len() == 1) {
+                    } else if (*length < 0) && (allele.len() == 1) {
                         del += 1;
                         b"DEL"
-                    } else if (*length == 0) & (ref_allele.len() > 1) {
+                    } else if (*length == 0) && (ref_allele.len() > 1) {
                         let inv_ref = ref_allele
                             .iter()
                             .rev()
@@ -396,36 +394,33 @@ pub fn readthrough_xcf(
                                 _ => b'N',
                             })
                             .collect::<Vec<u8>>();
-                        let alt_seq = allele.to_owned();
+                        let alt_seq = *allele;
                         let distance = levenshtein(
-                            &String::from_utf8(inv_ref.clone().to_ascii_uppercase())
-                                .expect("Failed ref string"),
-                            &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                .expect("Failed alt string"),
+                            &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
+                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
                         );
                         let lev_score = 1.0_f32 - (distance as f32 / alt_seq.len() as f32);
                         if lev_score > 0.95 {
                             log::debug!(
                                 "Reference sequence ({}bp): {:?}",
                                 inv_ref.len(),
-                                String::from_utf8(ref_allele.clone()).expect("Failed ref string")
+                                String::from_utf8_lossy(ref_allele)
                             );
                             log::debug!(
                                 "Inverted reference sequence ({}bp): {:?}",
                                 inv_ref.len(),
-                                String::from_utf8(inv_ref.clone()).expect("Failed ref string")
+                                String::from_utf8_lossy(&inv_ref)
                             );
                             log::debug!(
                                 "Alternative sequence ({}bp): {:?}",
                                 alt_seq.len(),
-                                String::from_utf8(alt_seq.to_vec().clone())
-                                    .expect("Failed alt string")
+                                String::from_utf8_lossy(alt_seq)
                             );
                             log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
                             log::debug!(
                                 "Inverted reference sequence ({}bp): {:?}",
                                 inv_ref.len(),
-                                String::from_utf8(inv_ref.clone()).expect("Failed inv ref string")
+                                String::from_utf8_lossy(&inv_ref)
                             );
                             inv += 1;
                             b"INV"

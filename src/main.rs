@@ -1,5 +1,6 @@
 use clap::{builder::PossibleValue, value_parser, Arg, Command};
 use env_logger::{self, Env};
+use rayon::current_num_threads;
 use sv_classifier::io::process_xcf;
 
 fn main() {
@@ -48,6 +49,15 @@ fn main() {
                 .help("Output format (v: VCF, z: VCF.GZ, b: BCF, u: uncompressed BCF)."),
         )
         .arg(
+            Arg::new("NTHREADS")
+                .short('@')
+                .long("threads")
+                .required(false)
+                .default_value("1")
+                .value_parser(value_parser!(usize))
+                .help("Number of threads to use"),
+        )
+        .arg(
             Arg::new("LOG")
                 .short('l')
                 .long("log")
@@ -75,6 +85,15 @@ fn main() {
         .get_one::<u64>("LENGTH")
         .expect("Invalid minimum length");
 
+    // Define threads number for I/O
+    let n_threads = match matches
+        .get_one::<usize>("NTHREADS")
+        .expect("Number of threads invalid")
+    {
+        0 => current_num_threads(),
+        v => *v,
+    };
+
     // Get the output path
     let out_path = matches
         .get_one::<String>("OUT")
@@ -97,7 +116,7 @@ fn main() {
     // Initial logging
     log::info!("SVcf_typer v{version}");
 
-    process_xcf(input_path, fasta_path, min_length, out_path, outformat)
+    process_xcf(input_path, fasta_path, min_length, out_path, outformat, n_threads)
         .expect("Failed loading VCF data");
 
     log::info!("SVcf_typer completed.")

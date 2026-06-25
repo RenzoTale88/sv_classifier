@@ -18,6 +18,7 @@ pub fn process_xcf(
     sv_length: u64,
     out_fn: String,
     outformat: String,
+    n_threads: usize
 ) -> Result<()> {
     // Prepare the input VCF
     let tbi_path = format!("{xcf_fn}.tbi");
@@ -25,9 +26,9 @@ pub fn process_xcf(
     let has_index = Path::exists(Path::new(&tbi_path)) || Path::exists(Path::new(&csi_path));
     match has_index {
         // XCF is indexed and we want XPCLR
-        true => indexed_xcf(xcf_fn, fasta_fn, sv_length, out_fn, outformat),
+        true => indexed_xcf(xcf_fn, fasta_fn, sv_length, out_fn, outformat, n_threads),
         // XCF is not indexed and we want CLR
-        false => readthrough_xcf(xcf_fn, fasta_fn, sv_length, out_fn, outformat),
+        false => readthrough_xcf(xcf_fn, fasta_fn, sv_length, out_fn, outformat, n_threads),
     }
     .expect("Failed to parse the VCF/BCF file");
     Ok(())
