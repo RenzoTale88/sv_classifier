@@ -130,17 +130,6 @@ pub fn indexed_xcf(
                         let ref_seq = fasta_reader
                             .fetch_seq(&chrom, begin, end)
                             .expect("Cannot fetch reference sequence");
-                        let inv_ref = ref_seq
-                            .iter()
-                            .rev()
-                            .map(|&b| match b {
-                                b'A' => b'T',
-                                b'T' => b'A',
-                                b'C' => b'G',
-                                b'G' => b'C',
-                                _ => b'N',
-                            })
-                            .collect::<Vec<u8>>();
                         let alt_seq = allele.to_owned();
                         let distance = levenshtein(
                             &String::from_utf8(ref_seq.clone().to_ascii_uppercase())
@@ -148,54 +137,37 @@ pub fn indexed_xcf(
                             &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
                                 .expect("Failed alt string"),
                         );
-                        let distance_inv = levenshtein(
-                            &String::from_utf8(inv_ref.clone()).expect("Failed inv ref string"),
-                            &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                .expect("Failed alt string"),
-                        );
                         let lev_score =
                             1.0_f32 - (distance as f32 / ref_seq.len().max(alt_seq.len()) as f32);
-                        let lev_score_inv = 1.0_f32
-                            - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
-                        if lev_score > 0.95 {
-                            log::debug!(
-                                "Fetching reference sequence for {}:{}-{}",
-                                chrom,
-                                begin,
-                                end
+                        if lev_score < 0.95 {
+                            let inv_ref = ref_seq
+                                .iter()
+                                .rev()
+                                .map(|&b| match b {
+                                    b'A' => b'T',
+                                    b'T' => b'A',
+                                    b'C' => b'G',
+                                    b'G' => b'C',
+                                    _ => b'N',
+                                })
+                                .collect::<Vec<u8>>();
+                            let distance_inv = levenshtein(
+                                &String::from_utf8(inv_ref.clone()).expect("Failed inv ref string"),
+                                &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
+                                    .expect("Failed alt string"),
                             );
-                            log::debug!(
-                                "Reference sequence ({}bp): {:?}",
-                                ref_seq.len(),
-                                String::from_utf8(ref_seq.clone()).expect("Failed ref string")
-                            );
-                            log::debug!(
-                                "Alternative sequence ({}bp): {:?}",
-                                alt_seq.len(),
-                                String::from_utf8(alt_seq.to_vec().clone())
-                                    .expect("Failed alt string")
-                            );
-                            log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
-                            log::debug!(
-                                "Inverted reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8(inv_ref.clone()).expect("Failed inv ref string")
-                            );
-                            log::debug!(
-                                "Inverted edit distance: {}; Score: {}",
-                                distance_inv,
-                                lev_score_inv
-                            );
-                        }
-                        if lev_score_inv > 0.95 && lev_score < 0.95 {
-                            idp += 1;
-                            b"IDP"
-                        } else if lev_score > 0.95 {
+                            let lev_score_inv = 1.0_f32
+                                - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
+                            if lev_score_inv > 0.95  {
+                                idp += 1;
+                                b"IDP"
+                            } else {
+                                ins += 1;
+                                b"INS"
+                            }
+                        } else {
                             dup += 1;
                             b"DUP"
-                        } else {
-                            ins += 1;
-                            b"INS"
                         }
                     } else if (*length < 0) & (allele.len() == 1) {
                         del += 1;
@@ -370,17 +342,6 @@ pub fn readthrough_xcf(
                         let ref_seq = fasta_reader
                             .fetch_seq(&chrom, begin, end)
                             .expect("Cannot fetch reference sequence");
-                        let inv_ref = ref_seq
-                            .iter()
-                            .rev()
-                            .map(|&b| match b {
-                                b'A' => b'T',
-                                b'T' => b'A',
-                                b'C' => b'G',
-                                b'G' => b'C',
-                                _ => b'N',
-                            })
-                            .collect::<Vec<u8>>();
                         let alt_seq = allele.to_owned();
                         let distance = levenshtein(
                             &String::from_utf8(ref_seq.clone().to_ascii_uppercase())
@@ -388,54 +349,37 @@ pub fn readthrough_xcf(
                             &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
                                 .expect("Failed alt string"),
                         );
-                        let distance_inv = levenshtein(
-                            &String::from_utf8(inv_ref.clone()).expect("Failed inv ref string"),
-                            &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
-                                .expect("Failed alt string"),
-                        );
                         let lev_score =
                             1.0_f32 - (distance as f32 / ref_seq.len().max(alt_seq.len()) as f32);
-                        let lev_score_inv = 1.0_f32
-                            - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
-                        if lev_score > 0.95 {
-                            log::debug!(
-                                "Fetching reference sequence for {}:{}-{}",
-                                chrom,
-                                begin,
-                                end
+                        if lev_score < 0.95 {
+                            let inv_ref = ref_seq
+                                .iter()
+                                .rev()
+                                .map(|&b| match b {
+                                    b'A' => b'T',
+                                    b'T' => b'A',
+                                    b'C' => b'G',
+                                    b'G' => b'C',
+                                    _ => b'N',
+                                })
+                                .collect::<Vec<u8>>();
+                            let distance_inv = levenshtein(
+                                &String::from_utf8(inv_ref.clone()).expect("Failed inv ref string"),
+                                &String::from_utf8(alt_seq.to_ascii_uppercase().to_vec().clone())
+                                    .expect("Failed alt string"),
                             );
-                            log::debug!(
-                                "Reference sequence ({}bp): {:?}",
-                                ref_seq.len(),
-                                String::from_utf8(ref_seq.clone()).expect("Failed ref string")
-                            );
-                            log::debug!(
-                                "Alternative sequence ({}bp): {:?}",
-                                alt_seq.len(),
-                                String::from_utf8(alt_seq.to_vec().clone())
-                                    .expect("Failed alt string")
-                            );
-                            log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
-                            log::debug!(
-                                "Inverted reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8(inv_ref.clone()).expect("Failed inv ref string")
-                            );
-                            log::debug!(
-                                "Inverted edit distance: {}; Score: {}",
-                                distance_inv,
-                                lev_score_inv
-                            );
-                        }
-                        if lev_score_inv > 0.95 && lev_score < 0.95 {
-                            idp += 1;
-                            b"IDP"
-                        } else if lev_score > 0.95 {
+                            let lev_score_inv = 1.0_f32
+                                - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
+                            if lev_score_inv > 0.95  {
+                                idp += 1;
+                                b"IDP"
+                            } else {
+                                ins += 1;
+                                b"INS"
+                            }
+                        } else {
                             dup += 1;
                             b"DUP"
-                        } else {
-                            ins += 1;
-                            b"INS"
                         }
                     } else if (*length < 0) & (allele.len() == 1) {
                         del += 1;
