@@ -3,25 +3,6 @@
 version = 4
 
 [[package]]
-name = "SVcf_typer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "counter",
- "env_logger",
- "flate2",
- "itertools 0.14.0",
- "log",
- "niffler",
- "rand",
- "rayon",
- "rust-htslib",
- "rustc-hash 2.1.2",
- "stringmetrics",
-]
-
-[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1152,6 +1133,25 @@ dependencies = [
  "quote",
  "rustversion",
  "syn",
+]
+
+[[package]]
+name = "sv_classifier"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "counter",
+ "env_logger",
+ "flate2",
+ "itertools 0.14.0",
+ "log",
+ "niffler",
+ "rand",
+ "rayon",
+ "rust-htslib",
+ "rustc-hash 2.1.2",
+ "stringmetrics",
 ]
 
 [[package]]

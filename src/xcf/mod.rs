@@ -83,7 +83,7 @@ pub fn indexed_xcf(
     // Clone header from existing reader
     let mut new_header = Header::from_template(xcf_reader.header());
     new_header.push_record(
-        b"##INFO=<ID=SVTYPE,Number=A,Type=String,Description=\"Type of the variant (INS:Insertion, DEL:Deletion, INV:Inversion, IDP:Inversion-Duplication, CPX:Complex)\">"
+        b"##INFO=<ID=SVTYPE,Number=A,Type=String,Description=\"Type of the variant (INS:Insertion, DEL:Deletion, INV:Inversion, IDP:Inversion-Duplication, CPX:Complex, NAN: not classified)\">"
     );
 
     // Drop writer here to flush/close, or use it to write records
@@ -254,7 +254,7 @@ pub fn indexed_xcf(
                         b"CPX"
                     }
                 } else {
-                    b"SNP"
+                    b"NAN"
                 };
                 types.push(svtype);
             }
@@ -494,7 +494,7 @@ pub fn readthrough_xcf(
                         b"CPX"
                     }
                 } else {
-                    b"SNP"
+                    b"NAN"
                 };
                 types.push(svtype);
             }

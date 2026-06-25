@@ -1,4 +1,4 @@
-# SVcf_typer
+# sv_classifier
 This is a toy codebase to classify explicit SVs in a VCF file like the ones from minigraph-cactus or PGGB. In simple words, it checks the alleles present at each variant in a given VCF and assess whether they are:
 1. An insertion (INS)
 1. A deletion (DEL)
@@ -21,3 +21,11 @@ The tool uses a simple euristic. If the variant is longer than the desired size 
     1. If both are >95%, then it is palindromic, and treat as DUP
     1. Otherwise, treat as a simple insertion
 1. Everything else is a complex event (CPX)
+
+## Installation
+You need rust to be installed, then clone and compile:
+```
+git clone https://www.github.com/RenzoTale88/sv_classifier
+cd SVcf_Typer
+cargo install --path .
+```

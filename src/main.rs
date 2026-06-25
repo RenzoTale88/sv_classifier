@@ -1,6 +1,6 @@
 use clap::{builder::PossibleValue, value_parser, Arg, Command};
 use env_logger::{self, Env};
-use SVcf_typer::io::process_xcf;
+use sv_classifier::io::process_xcf;
 
 fn main() {
     let version = env!("CARGO_PKG_VERSION");

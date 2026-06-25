@@ -1,5 +1,5 @@
 [package]
-name = "SVcf_typer"
+name = "sv_classifier"
 version = "0.1.0"
 edition = "2024"
 
