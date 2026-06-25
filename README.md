@@ -48,4 +48,5 @@ sv_classifier \
     -O z
 ```
 
-This will save a bgzipped VCF file with INFO/SVTYPE added. You can change the type of output following the same convention as bcftools (`v`=VCF, `z`=VCF.GZ, `u`=uncompressed BCF, `b`=BCF). 
+This will save a bgzipped VCF file with INFO/SVTYPE added. You can change the type of output following the same convention as bcftools (`v`=VCF, `z`=VCF.GZ, `u`=uncompressed BCF, `b`=BCF).
+
