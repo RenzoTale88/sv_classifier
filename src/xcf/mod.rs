@@ -2,8 +2,6 @@
 This module provides the VCF/BCF-specific I/O functions.
 */
 use anyhow::Result;
-use counter::Counter;
-use itertools::MultiUnzip;
 use rust_htslib::{
     bcf::{
         record::{Genotype, GenotypeAllele},
