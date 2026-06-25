@@ -1,4 +1,4 @@
-use clap::{builder::PossibleValue, value_parser, Arg, ArgAction, Command};
+use clap::{builder::PossibleValue, value_parser, Arg, Command};
 use env_logger::{self, Env};
 use SVcf_typer::io::process_xcf;
 

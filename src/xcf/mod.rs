@@ -4,16 +4,13 @@ This module provides the VCF/BCF-specific I/O functions.
 use anyhow::Result;
 use rust_htslib::{
     bcf::{
-        record::{Genotype, GenotypeAllele},
-        Format, Header, IndexedReader, Read, Reader, Record, Writer,
+        Format, Header, IndexedReader, Read, Reader, Writer,
     },
     faidx,
-    htslib::bcf_idpair_t,
 };
 use std::{
-    fmt::{Debug, Display},
+    fmt::Display,
     path::Path,
-    ptr::read,
 };
 use stringmetrics::levenshtein;
 
@@ -116,7 +113,6 @@ pub fn indexed_xcf(
             writer.translate(&mut record);
             let chrom = record
                 .rid()
-                .clone()
                 .and_then(|rid| record.header().rid2name(rid).ok())
                 .map(|s| String::from_utf8_lossy(s).to_string())
                 .unwrap_or_else(|| "Unknown".to_string());
@@ -129,7 +125,7 @@ pub fn indexed_xcf(
                 let svtype = if length.abs() > sv_length as i32 {
                     // Can either be an insertion or a duplication.
                     if (*length > 0) & (ref_allele.len() == 1) {
-                        let begin = (pos as usize).saturating_sub(length.abs() as usize);
+                        let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
                         let end = pos as usize;
                         let ref_seq = fasta_reader
                             .fetch_seq(&chrom, begin, end)
@@ -194,10 +190,7 @@ pub fn indexed_xcf(
                         if lev_score_inv > 0.95 && lev_score < 0.95 {
                             idp += 1;
                             b"IDP"
-                        } else if lev_score > 0.95 && lev_score_inv < 0.95 {
-                            dup += 1;
-                            b"DUP"
-                        } else if lev_score > 0.95 && lev_score_inv > 0.95 {
+                        } else if lev_score > 0.95 {
                             dup += 1;
                             b"DUP"
                         } else {
@@ -360,7 +353,6 @@ pub fn readthrough_xcf(
             writer.translate(&mut record);
             let chrom = record
                 .rid()
-                .clone()
                 .and_then(|rid| record.header().rid2name(rid).ok())
                 .map(|s| String::from_utf8_lossy(s).to_string())
                 .unwrap_or_else(|| "Unknown".to_string());
@@ -373,7 +365,7 @@ pub fn readthrough_xcf(
                 let svtype = if length.abs() > sv_length as i32 {
                     // Can either be an insertion or a duplication.
                     if (*length > 0) & (ref_allele.len() == 1) {
-                        let begin = (pos as usize).saturating_sub(length.abs() as usize);
+                        let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
                         let end = pos as usize;
                         let ref_seq = fasta_reader
                             .fetch_seq(&chrom, begin, end)
@@ -438,10 +430,7 @@ pub fn readthrough_xcf(
                         if lev_score_inv > 0.95 && lev_score < 0.95 {
                             idp += 1;
                             b"IDP"
-                        } else if lev_score > 0.95 && lev_score_inv < 0.95 {
-                            dup += 1;
-                            b"DUP"
-                        } else if lev_score > 0.95 && lev_score_inv > 0.95 {
+                        } else if lev_score > 0.95 {
                             dup += 1;
                             b"DUP"
                         } else {
