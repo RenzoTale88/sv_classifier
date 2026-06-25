@@ -2,7 +2,6 @@ use clap::{builder::PossibleValue, value_parser, Arg, ArgAction, Command};
 use env_logger::{self, Env};
 use SVcf_typer::io::process_xcf;
 
-
 fn main() {
     let version = env!("CARGO_PKG_VERSION");
     let matches = Command::new("xpclr")
@@ -98,13 +97,8 @@ fn main() {
     // Initial logging
     log::info!("SVcf_typer v{version}");
 
-    process_xcf(
-        input_path,
-        fasta_path,
-        min_length,
-        out_path,
-        outformat
-    ).expect("Failed loading VCF data");
+    process_xcf(input_path, fasta_path, min_length, out_path, outformat)
+        .expect("Failed loading VCF data");
 
     log::info!("SVcf_typer completed.")
 }
