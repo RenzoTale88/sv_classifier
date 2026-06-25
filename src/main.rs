@@ -11,20 +11,21 @@ fn main() {
         .about("Classify the explicit SVs in a VCF file.\nVariant length should be annotated with vcflib's vcflength before running the tool.\n")
         .arg(
             Arg::new("INPUT")
-                .short('I')
+                .short('i')
                 .long("input")
                 .required(true)
                 .help("input file(s)"),
         )
         .arg(
             Arg::new("FASTA")
-                .short('F')
+                .short('f')
                 .long("fasta")
                 .required(true)
                 .help("Reference FASTA file."),
         )
         .arg(
             Arg::new("LENGTH")
+                .short('l')
                 .long("length")
                 .required(false)
                 .default_value("50")
@@ -33,10 +34,19 @@ fn main() {
         )
         .arg(
             Arg::new("OUT")
-                .short('O')
+                .short('o')
                 .long("out")
                 .required(true)
                 .help("Output file name."),
+        )
+        .arg(
+            Arg::new("OUTFMT")
+                .short('O')
+                .long("outfmt")
+                .required(false)
+                .default_value("v")
+                .value_parser([PossibleValue::new("v"), PossibleValue::new("b"), PossibleValue::new("z"), PossibleValue::new("u")])
+                .help("Output format (v: VCF, z: VCF.GZ, b: BCF, u: uncompressed BCF)."),
         )
         .arg(
             Arg::new("LOG")
@@ -73,6 +83,12 @@ fn main() {
         .to_owned();
 
     // set up logging
+    let outformat = matches
+        .get_one::<String>("OUTFMT")
+        .expect("Output format not valid")
+        .to_owned();
+
+    // set up logging
     let log_level = matches
         .get_one::<String>("LOG")
         .expect("Log level not valid")
@@ -86,6 +102,8 @@ fn main() {
         input_path,
         fasta_path,
         min_length,
+        out_path,
+        outformat
     ).expect("Failed loading VCF data");
 
     log::info!("SVcf_typer completed.")
