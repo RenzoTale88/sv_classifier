@@ -2,9 +2,10 @@
 This module provides the VCF/BCF-specific I/O functions.
 */
 use anyhow::Result;
+use rayon::prelude::*;
 use rust_htslib::{
     bcf::{
-        Format, Header, IndexedReader, Read, Reader, Writer,
+        Format, Header, IndexedReader, Read, Reader, Record, Writer,
     },
     faidx,
 };
@@ -13,6 +14,189 @@ use std::{
     path::Path,
 };
 use stringmetrics::levenshtein;
+
+const CHUNK_SIZE: usize = 2048;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SvCounts {
+    sv_n: usize,
+    ins: usize,
+    del: usize,
+    inv: usize,
+    idp: usize,
+    dup: usize,
+    complex: usize,
+}
+
+impl SvCounts {
+    fn merge(&mut self, other: Self) {
+        self.sv_n += other.sv_n;
+        self.ins += other.ins;
+        self.del += other.del;
+        self.inv += other.inv;
+        self.idp += other.idp;
+        self.dup += other.dup;
+        self.complex += other.complex;
+    }
+}
+
+fn revcomp(seq: &[u8]) -> Vec<u8> {
+    seq.iter()
+        .rev()
+        .map(|&b| match b {
+            b'A' => b'T',
+            b'T' => b'A',
+            b'C' => b'G',
+            b'G' => b'C',
+            _ => b'N',
+        })
+        .collect()
+}
+
+fn classify_record(record: &mut Record, fasta_reader: &faidx::Reader, sv_length: u64) -> SvCounts {
+    let mut counts = SvCounts::default();
+    let lengths: Vec<i32> = match record.info(b"length").integer().ok() {
+        Some(Some(v)) => v.to_vec(),
+        _ => Vec::new(),
+    };
+
+    if !lengths.iter().any(|v| v.abs() >= sv_length as i32) {
+        return counts;
+    }
+
+    counts.sv_n += 1;
+    let chrom = record
+        .rid()
+        .and_then(|rid| record.header().rid2name(rid).ok())
+        .map(|s| String::from_utf8_lossy(s).to_string())
+        .unwrap_or_else(|| "Unknown".to_string());
+    let pos = record.pos();
+    let alleles = record.alleles();
+    if alleles.is_empty() {
+        return counts;
+    }
+
+    let ref_allele = alleles[0];
+    let mut types: Vec<&[u8]> = Vec::with_capacity(lengths.len());
+    for (allele, length) in alleles.iter().skip(1).zip(lengths.iter()) {
+        let svtype = if length.abs() > sv_length as i32 {
+            // Can either be an insertion or a duplication.
+            if (*length > 0) && (ref_allele.len() == 1) {
+                let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
+                let end = pos as usize;
+                let ref_seq = fasta_reader
+                    .fetch_seq(&chrom, begin, end)
+                    .expect("Cannot fetch reference sequence");
+                let alt_seq = *allele;
+                let distance = levenshtein(
+                    &String::from_utf8_lossy(&ref_seq).to_ascii_uppercase(),
+                    &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
+                );
+                let denom = ref_seq.len().max(alt_seq.len()).max(1) as f32;
+                let lev_score = 1.0_f32 - (distance as f32 / denom);
+                if lev_score < 0.95 {
+                    let inv_ref = revcomp(&ref_seq);
+                    let distance_inv = levenshtein(
+                        &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
+                        &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
+                    );
+                    let denom_inv = inv_ref.len().max(alt_seq.len()).max(1) as f32;
+                    let lev_score_inv = 1.0_f32 - (distance_inv as f32 / denom_inv);
+                    if lev_score_inv > 0.95 {
+                        counts.idp += 1;
+                        b"IDP"
+                    } else {
+                        counts.ins += 1;
+                        b"INS"
+                    }
+                } else {
+                    counts.dup += 1;
+                    b"DUP"
+                }
+            } else if (*length < 0) && (allele.len() == 1) {
+                counts.del += 1;
+                b"DEL"
+            } else if (*length == 0) && (ref_allele.len() > 1) {
+                let inv_ref = revcomp(ref_allele);
+                let alt_seq = *allele;
+                let distance = levenshtein(
+                    &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
+                    &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
+                );
+                let denom = alt_seq.len().max(1) as f32;
+                let lev_score = 1.0_f32 - (distance as f32 / denom);
+                if lev_score > 0.95 {
+                    log::debug!(
+                        "Reference sequence ({}bp): {:?}",
+                        inv_ref.len(),
+                        String::from_utf8_lossy(ref_allele)
+                    );
+                    log::debug!(
+                        "Inverted reference sequence ({}bp): {:?}",
+                        inv_ref.len(),
+                        String::from_utf8_lossy(&inv_ref)
+                    );
+                    log::debug!(
+                        "Alternative sequence ({}bp): {:?}",
+                        alt_seq.len(),
+                        String::from_utf8_lossy(alt_seq)
+                    );
+                    log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
+                    log::debug!(
+                        "Inverted reference sequence ({}bp): {:?}",
+                        inv_ref.len(),
+                        String::from_utf8_lossy(&inv_ref)
+                    );
+                    counts.inv += 1;
+                    b"INV"
+                } else {
+                    counts.complex += 1;
+                    b"CPX"
+                }
+            } else {
+                counts.complex += 1;
+                b"CPX"
+            }
+        } else {
+            b"NAN"
+        };
+        types.push(svtype);
+    }
+
+    if let Err(e) = record.push_info_string(b"SVTYPE", &types) {
+        panic!("push_info_string(SVTYPE) failed: {}", e);
+    }
+    counts
+}
+
+fn process_chunk(records: &mut [Record], fasta_fn: &str, sv_length: u64) -> SvCounts {
+    records
+        .par_iter_mut()
+        .fold(
+            || {
+                (
+                    faidx::Reader::from_path(fasta_fn).expect("Cannot load FASTA file"),
+                    SvCounts::default(),
+                )
+            },
+            |(fasta_reader, mut local_counts), record| {
+                local_counts.merge(classify_record(record, &fasta_reader, sv_length));
+                (fasta_reader, local_counts)
+            },
+        )
+        .map(|(_, local_counts)| local_counts)
+        .reduce(SvCounts::default, |mut a, b| {
+            a.merge(b);
+            a
+        })
+}
+
+fn write_chunk(records: &mut Vec<Record>, writer: &mut Writer) {
+    for mut record in records.drain(..) {
+        writer.translate(&mut record);
+        writer.write(&record).expect("cannot write XCF record");
+    }
+}
 
 // Data structure
 // Define multiple readers for the indexed and unindexed XCF file
@@ -77,9 +261,6 @@ pub fn indexed_xcf(
         .set_threads(n_threads)
         .expect("Failed to set reader threads");
 
-    // Load the FASTA file
-    let fasta_reader = faidx::Reader::from_path(fasta_fn).expect("Cannot load FASTA file");
-
     // Load the XCF file
     // Clone header from existing reader
     let mut new_header = Header::from_template(xcf_reader.header());
@@ -95,156 +276,29 @@ pub fn indexed_xcf(
         .expect("Failed to set writer threads");
     log::info!("Samples in VCF: {}", xcf_reader.header().sample_count());
 
-    // Load the records, defining the counters of how many sites we skip
-    let mut sv_n = 0;
-    let mut ins = 0;
-    let mut del = 0;
-    let mut inv = 0;
-    let mut idp = 0;
-    let mut dup = 0;
-    let mut complex = 0;
+    let mut counts = SvCounts::default();
+    let mut chunk: Vec<Record> = Vec::with_capacity(CHUNK_SIZE);
 
-    xcf_reader.records().for_each(|r| {
-        let mut record = r.expect("Invalid record");
-
-        let lengths = match record.info(b"length").integer().ok() {
-            Some(Some(v)) => v.to_vec(),
-            _ => Vec::new(),
-        };
-        if lengths.iter().any(|v| v.abs() >= sv_length as i32) {
-            sv_n += 1;
-            // Map numeric header IDs to the output header that includes SVTYPE.
-            writer.translate(&mut record);
-            let chrom = record
-                .rid()
-                .and_then(|rid| record.header().rid2name(rid).ok())
-                .map(|s| String::from_utf8_lossy(s).to_string())
-                .unwrap_or_else(|| "Unknown".to_string());
-            let pos = record.pos();
-            let mut types: Vec<&[u8]> = Vec::with_capacity(lengths.len());
-            let alleles = record.alleles();
-            let ref_allele = alleles[0];
-            for (allele, length) in alleles.iter().skip(1).zip(lengths.iter()) {
-                let svtype = if length.abs() > sv_length as i32 {
-                    // Can either be an insertion or a duplication.
-                    if (*length > 0) && (ref_allele.len() == 1) {
-                        let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
-                        let end = pos as usize;
-                        let ref_seq = fasta_reader
-                            .fetch_seq(&chrom, begin, end)
-                            .expect("Cannot fetch reference sequence");
-                        let alt_seq = *allele;
-                        let distance = levenshtein(
-                            &String::from_utf8_lossy(&ref_seq).to_ascii_uppercase(),
-                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
-                        );
-                        let lev_score =
-                            1.0_f32 - (distance as f32 / ref_seq.len().max(alt_seq.len()) as f32);
-                        if lev_score < 0.95 {
-                            let inv_ref = ref_seq
-                                .iter()
-                                .rev()
-                                .map(|&b| match b {
-                                    b'A' => b'T',
-                                    b'T' => b'A',
-                                    b'C' => b'G',
-                                    b'G' => b'C',
-                                    _ => b'N',
-                                })
-                                .collect::<Vec<u8>>();
-                            let distance_inv = levenshtein(
-                                &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
-                                &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
-                            );
-                            let lev_score_inv = 1.0_f32
-                                - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
-                            if lev_score_inv > 0.95  {
-                                idp += 1;
-                                b"IDP"
-                            } else {
-                                ins += 1;
-                                b"INS"
-                            }
-                        } else {
-                            dup += 1;
-                            b"DUP"
-                        }
-                    } else if (*length < 0) && (allele.len() == 1) {
-                        del += 1;
-                        b"DEL"
-                    } else if (*length == 0) && (ref_allele.len() > 1) {
-                        let inv_ref = ref_allele
-                            .iter()
-                            .rev()
-                            .map(|&b| match b {
-                                b'A' => b'T',
-                                b'T' => b'A',
-                                b'C' => b'G',
-                                b'G' => b'C',
-                                _ => b'N',
-                            })
-                            .collect::<Vec<u8>>();
-                        let alt_seq = *allele;
-                        let distance = levenshtein(
-                            &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
-                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
-                        );
-                        let lev_score = 1.0_f32 - (distance as f32 / alt_seq.len() as f32);
-                        if lev_score > 0.95 {
-                            log::debug!(
-                                "Reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8_lossy(ref_allele)
-                            );
-                            log::debug!(
-                                "Inverted reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8_lossy(&inv_ref)
-                            );
-                            log::debug!(
-                                "Alternative sequence ({}bp): {:?}",
-                                alt_seq.len(),
-                                String::from_utf8_lossy(alt_seq)
-                            );
-                            log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
-                            log::debug!(
-                                "Inverted reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8_lossy(&inv_ref)
-                            );
-                            inv += 1;
-                            b"INV"
-                        } else {
-                            complex += 1;
-                            b"CPX"
-                        }
-                    } else {
-                        complex += 1;
-                        b"CPX"
-                    }
-                } else {
-                    b"NAN"
-                };
-                types.push(svtype);
-            }
-            if let Err(e) = record.push_info_string(b"SVTYPE", &types) {
-                panic!("push_info_string(SVTYPE) failed: {}", e);
-            }
-            writer.write(&record).expect("cannot write XCF record");
-        } else {
-            writer.translate(&mut record);
-            writer.write(&record).expect("cannot write XCF record");
+    for r in xcf_reader.records() {
+        chunk.push(r.expect("Invalid record"));
+        if chunk.len() == CHUNK_SIZE {
+            counts.merge(process_chunk(&mut chunk, &fasta_fn, sv_length));
+            write_chunk(&mut chunk, &mut writer);
         }
-    });
+    }
+    if !chunk.is_empty() {
+        counts.merge(process_chunk(&mut chunk, &fasta_fn, sv_length));
+        write_chunk(&mut chunk, &mut writer);
+    }
 
     // Print some info
-    log::info!("Classified {sv_n} SVs");
-    log::info!("Insertions: {ins}");
-    log::info!("Deletions: {del}");
-    log::info!("Inversions: {inv}");
-    log::info!("Inversion-Duplications: {idp}");
-    log::info!("Duplications: {dup}");
-    log::info!("Complex: {complex}");
+    log::info!("Classified {} SVs", counts.sv_n);
+    log::info!("Insertions: {}", counts.ins);
+    log::info!("Deletions: {}", counts.del);
+    log::info!("Inversions: {}", counts.inv);
+    log::info!("Inversion-Duplications: {}", counts.idp);
+    log::info!("Duplications: {}", counts.dup);
+    log::info!("Complex: {}", counts.complex);
     Ok(())
 }
 
@@ -287,9 +341,6 @@ pub fn readthrough_xcf(
         .set_threads(n_threads)
         .expect("Failed to set reader threads");
 
-    // Load the FASTA file
-    let fasta_reader = faidx::Reader::from_path(fasta_fn).expect("Cannot load FASTA file");
-
     // Load the XCF file
     // Clone header from existing reader
     let mut new_header = Header::from_template(xcf_reader.header());
@@ -305,155 +356,28 @@ pub fn readthrough_xcf(
         .expect("Failed to set writer threads");
     log::info!("Samples in VCF: {}", xcf_reader.header().sample_count());
 
-    // Load the records, defining the counters of how many sites we skip
-    let mut sv_n = 0;
-    let mut ins = 0;
-    let mut del = 0;
-    let mut inv = 0;
-    let mut idp = 0;
-    let mut dup = 0;
-    let mut complex = 0;
+    let mut counts = SvCounts::default();
+    let mut chunk: Vec<Record> = Vec::with_capacity(CHUNK_SIZE);
 
-    xcf_reader.records().for_each(|r| {
-        let mut record = r.expect("Invalid record");
-
-        let lengths = match record.info(b"length").integer().ok() {
-            Some(Some(v)) => v.to_vec(),
-            _ => Vec::new(),
-        };
-        if lengths.iter().any(|v| v.abs() >= sv_length as i32) {
-            sv_n += 1;
-            // Map numeric header IDs to the output header that includes SVTYPE.
-            writer.translate(&mut record);
-            let chrom = record
-                .rid()
-                .and_then(|rid| record.header().rid2name(rid).ok())
-                .map(|s| String::from_utf8_lossy(s).to_string())
-                .unwrap_or_else(|| "Unknown".to_string());
-            let pos = record.pos();
-            let mut types: Vec<&[u8]> = Vec::with_capacity(lengths.len());
-            let alleles = record.alleles();
-            let ref_allele = alleles[0];
-            for (allele, length) in alleles.iter().skip(1).zip(lengths.iter()) {
-                let svtype = if length.abs() > sv_length as i32 {
-                    // Can either be an insertion or a duplication.
-                    if (*length > 0) && (ref_allele.len() == 1) {
-                        let begin = (pos as usize).saturating_sub(length.unsigned_abs() as usize);
-                        let end = pos as usize;
-                        let ref_seq = fasta_reader
-                            .fetch_seq(&chrom, begin, end)
-                            .expect("Cannot fetch reference sequence");
-                        let alt_seq = *allele;
-                        let distance = levenshtein(
-                            &String::from_utf8_lossy(&ref_seq).to_ascii_uppercase(),
-                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
-                        );
-                        let lev_score =
-                            1.0_f32 - (distance as f32 / ref_seq.len().max(alt_seq.len()) as f32);
-                        if lev_score < 0.95 {
-                            let inv_ref = ref_seq
-                                .iter()
-                                .rev()
-                                .map(|&b| match b {
-                                    b'A' => b'T',
-                                    b'T' => b'A',
-                                    b'C' => b'G',
-                                    b'G' => b'C',
-                                    _ => b'N',
-                                })
-                                .collect::<Vec<u8>>();
-                            let distance_inv = levenshtein(
-                                &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
-                                &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
-                            );
-                            let lev_score_inv = 1.0_f32
-                                - (distance_inv as f32 / inv_ref.len().max(alt_seq.len()) as f32);
-                            if lev_score_inv > 0.95  {
-                                idp += 1;
-                                b"IDP"
-                            } else {
-                                ins += 1;
-                                b"INS"
-                            }
-                        } else {
-                            dup += 1;
-                            b"DUP"
-                        }
-                    } else if (*length < 0) && (allele.len() == 1) {
-                        del += 1;
-                        b"DEL"
-                    } else if (*length == 0) && (ref_allele.len() > 1) {
-                        let inv_ref = ref_allele
-                            .iter()
-                            .rev()
-                            .map(|&b| match b {
-                                b'A' => b'T',
-                                b'T' => b'A',
-                                b'C' => b'G',
-                                b'G' => b'C',
-                                _ => b'N',
-                            })
-                            .collect::<Vec<u8>>();
-                        let alt_seq = *allele;
-                        let distance = levenshtein(
-                            &String::from_utf8_lossy(&inv_ref).to_ascii_uppercase(),
-                            &String::from_utf8_lossy(alt_seq).to_ascii_uppercase(),
-                        );
-                        let lev_score = 1.0_f32 - (distance as f32 / alt_seq.len() as f32);
-                        if lev_score > 0.95 {
-                            log::debug!(
-                                "Reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8_lossy(ref_allele)
-                            );
-                            log::debug!(
-                                "Inverted reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8_lossy(&inv_ref)
-                            );
-                            log::debug!(
-                                "Alternative sequence ({}bp): {:?}",
-                                alt_seq.len(),
-                                String::from_utf8_lossy(alt_seq)
-                            );
-                            log::debug!("Edit distance: {}; Score: {}", distance, lev_score);
-                            log::debug!(
-                                "Inverted reference sequence ({}bp): {:?}",
-                                inv_ref.len(),
-                                String::from_utf8_lossy(&inv_ref)
-                            );
-                            inv += 1;
-                            b"INV"
-                        } else {
-                            complex += 1;
-                            b"CPX"
-                        }
-                    } else {
-                        complex += 1;
-                        b"CPX"
-                    }
-                } else {
-                    b"NAN"
-                };
-                types.push(svtype);
-            }
-            if let Err(e) = record.push_info_string(b"SVTYPE", &types) {
-                panic!("push_info_string(SVTYPE) failed: {}", e);
-            }
-            writer.write(&record).expect("cannot write XCF record");
-        } else {
-            writer.translate(&mut record);
-            writer.write(&record).expect("cannot write XCF record");
+    for r in xcf_reader.records() {
+        chunk.push(r.expect("Invalid record"));
+        if chunk.len() == CHUNK_SIZE {
+            counts.merge(process_chunk(&mut chunk, &fasta_fn, sv_length));
+            write_chunk(&mut chunk, &mut writer);
         }
-    });
+    }
+    if !chunk.is_empty() {
+        counts.merge(process_chunk(&mut chunk, &fasta_fn, sv_length));
+        write_chunk(&mut chunk, &mut writer);
+    }
 
     // Print some info
-    log::info!("Classified {sv_n} SVs");
-    log::info!("Insertions: {ins}");
-    log::info!("Deletions: {del}");
-    log::info!("Inversions: {inv}");
-    log::info!("Inversion-Duplications: {idp}");
-    log::info!("Duplications: {dup}");
-    log::info!("Complex: {complex}");
+    log::info!("Classified {} SVs", counts.sv_n);
+    log::info!("Insertions: {}", counts.ins);
+    log::info!("Deletions: {}", counts.del);
+    log::info!("Inversions: {}", counts.inv);
+    log::info!("Inversion-Duplications: {}", counts.idp);
+    log::info!("Duplications: {}", counts.dup);
+    log::info!("Complex: {}", counts.complex);
     Ok(())
 }
